@@ -1,0 +1,58 @@
+# Builds an unsigned .ipa on GitHub's Mac and puts it on the repository's Releases page.
+# SideStore signs it with your own Apple ID when you install it.
+name: Build iPhone app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Create the iOS project
+        run: npx expo prebuild --platform ios
+        env:
+          CI: 1
+      - name: Build without signing
+        working-directory: ios
+        run: |
+          set -o pipefail
+          workspace=$(ls -d *.xcworkspace)
+          xcodebuild archive \
+            -workspace "$workspace" \
+            -scheme "${workspace%.xcworkspace}" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E '^(===|\*\*|.*error:)' 
+      - name: Package the .ipa
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/Payload"
+          cp -R "$RUNNER_TEMP"/app.xcarchive/Products/Applications/*.app "$RUNNER_TEMP/out/Payload/"
+          cd "$RUNNER_TEMP/out"
+          ls Payload/*.app/main.jsbundle
+          zip -qry DailyShop.ipa Payload
+      - name: Publish to Releases
+        run: gh release create "build-${{ github.run_number }}" "$RUNNER_TEMP/out/DailyShop.ipa" --title "Daily Shop, build ${{ github.run_number }}" --notes "Install with SideStore."
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Keep the build log if it failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
